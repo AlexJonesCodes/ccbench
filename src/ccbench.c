@@ -384,10 +384,7 @@ main(int argc, char **argv)
   volatile uint64_t* cl = (volatile uint64_t*) cache_line;
 
   B0;
-  if (ID < 3)
-    {
-      PFDINIT(test_reps);
-    }
+  PFDINIT(test_reps);
   B0;
 
   /* /\********************************************************************************* */
@@ -418,12 +415,9 @@ main(int argc, char **argv)
 		store_0_eventually(cache_line, reps);
 		B1;		/* BARRIER 1 */
 		break;
-	      case 1:
-		B1;		/* BARRIER 1 */
-		store_0_eventually(cache_line, reps);
-		break;
 	      default:
 		B1;		/* BARRIER 1 */
+		store_0_eventually(cache_line, reps);
 		break;
 	      }
 	    break;
@@ -1081,7 +1075,7 @@ main(int argc, char **argv)
   uint32_t id;
   for (id = 0; id < test_cores; id++)
     {
-      if (ID == id && ID < 3)
+      if (ID == id)
 	{
 	  switch (test_test)
 	    {
