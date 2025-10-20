@@ -50,7 +50,7 @@ uint32_t test_stride = DEFAULT_STRIDE;
 uint32_t test_fence = DEFAULT_FENCE;
 uint32_t test_ao_success = DEFAULT_AO_SUCCESS;
 size_t   test_mem_size = CACHE_LINE_NUM * sizeof(cache_line_t);
-uint32_t test_cache_line_num = CACHE_LINE_NUM;
+size_t   test_cache_line_num = CACHE_LINE_NUM;
 uint32_t test_lfence = DEFAULT_LFENCE;
 uint32_t test_sfence = DEFAULT_SFENCE;
 
@@ -76,9 +76,21 @@ static uint32_t swap(volatile cache_line_t* cl, volatile uint64_t reps);
 static size_t parse_size(char* optarg);
 static void create_rand_list_cl(volatile uint64_t* list, size_t n);
 
+static inline volatile cache_line_t*
+advance_cache_line_block(volatile cache_line_t* start, volatile cache_line_t* current)
+{
+  current += test_stride;
+  const size_t offset = (size_t) ((cache_line_t*) current - (cache_line_t*) start);
+  if (offset + test_stride > test_cache_line_num)
+    {
+      current = start;
+    }
+  return current;
+}
+
 
 int
-main(int argc, char **argv) 
+main(int argc, char **argv)
 {
 
   /* before doing any allocations */
@@ -247,7 +259,15 @@ main(int argc, char **argv)
   if ((test_test == STORE_ON_EXCLUSIVE || test_test == STORE_ON_INVALID || test_test == LOAD_FROM_INVALID
        || test_test == LOAD_FROM_EXCLUSIVE || test_test == LOAD_FROM_SHARED) && !test_flush)
     {
-      assert((test_reps * test_stride) <= test_cache_line_num);
+      uint64_t required_lines = (uint64_t) test_reps * (uint64_t) test_stride;
+      if (required_lines > (uint64_t) test_cache_line_num)
+        {
+          printf("Warning: repetitions (%u) and stride (%u) require %" PRIu64
+                 " cache lines, but only %zu are available. The cache-line window will wrap;\n"
+                 "         consider increasing --mem-size if you need unique addresses.\n",
+                 test_reps, test_stride, required_lines, test_cache_line_num);
+          fflush(stdout);
+        }
     }
 
   if (test_test != LOAD_FROM_MEM_SIZE)
@@ -330,6 +350,7 @@ main(int argc, char **argv)
   seeds = seed_rand();
 
   volatile cache_line_t* cache_line = cache_line_open();
+  volatile cache_line_t* cache_line_start = cache_line;
 
   int rank;
   for (rank = 1; rank < test_cores; rank++) 
@@ -454,10 +475,10 @@ main(int argc, char **argv)
 		break;
 	      }
 
-	    if (!test_flush)
-	      {
-		cache_line += test_stride;
-	      }
+            if (!test_flush)
+              {
+                cache_line = advance_cache_line_block(cache_line_start, cache_line);
+              }
 	    break;
 	  }
 	case STORE_ON_SHARED:	/* 3 */
@@ -537,23 +558,23 @@ main(int argc, char **argv)
 	  {
 	    switch (ID)
 	      {
-	      case 0:
-		B1;
-		/* store_0_eventually(cache_line, reps); */
-		store_0(cache_line, reps);
-		if (!test_flush)
-		  {
-		    cache_line += test_stride;
-		  }
-		break;
-	      case 1:
-		invalidate(cache_line, 0, reps);
-		if (!test_flush)
-		  {
-		    cache_line += test_stride;
-		  }
-		B1;
-		break;
+              case 0:
+                B1;
+                /* store_0_eventually(cache_line, reps); */
+                store_0(cache_line, reps);
+                if (!test_flush)
+                  {
+                    cache_line = advance_cache_line_block(cache_line_start, cache_line);
+                  }
+                break;
+              case 1:
+                invalidate(cache_line, 0, reps);
+                if (!test_flush)
+                  {
+                    cache_line = advance_cache_line_block(cache_line_start, cache_line);
+                  }
+                B1;
+                break;
 	      default:
 		B1;
 		break;
@@ -588,7 +609,7 @@ main(int argc, char **argv)
 
 		if (!test_flush)
 		  {
-		    cache_line += test_stride;
+                    cache_line = advance_cache_line_block(cache_line_start, cache_line);
 		  }
 		break;
 	      case 1:
@@ -597,7 +618,7 @@ main(int argc, char **argv)
 
 		if (!test_flush)
 		  {
-		    cache_line += test_stride;
+                    cache_line = advance_cache_line_block(cache_line_start, cache_line);
 		  }
 		break;
 	      default:
@@ -634,7 +655,7 @@ main(int argc, char **argv)
 
 	    if (!test_flush)
 	      {
-		cache_line += test_stride;
+                cache_line = advance_cache_line_block(cache_line_start, cache_line);
 	      }
 	    break;
 	  }
@@ -683,7 +704,7 @@ main(int argc, char **argv)
 
 	    if (!test_flush)
 	      {
-		cache_line += test_stride;
+                cache_line = advance_cache_line_block(cache_line_start, cache_line);
 	      }
 	    break;
 	  }
@@ -994,7 +1015,7 @@ main(int argc, char **argv)
 
 	    if (!test_flush)
 	      {
-		cache_line += test_stride;
+                cache_line = advance_cache_line_block(cache_line_start, cache_line);
 	      }
 	    break;
 	  }
@@ -2023,28 +2044,26 @@ cache_line_open()
   sprintf(keyF, CACHE_LINE_MEM_FILE);
 
   int ssmpfd = shm_open(keyF, O_CREAT | O_EXCL | O_RDWR, S_IRWXU | S_IRWXG);
-  if (ssmpfd < 0) 
+  if (ssmpfd < 0)
     {
-      if (errno != EEXIST) 
-	{
-	  perror("In shm_open");
-	  exit(1);
-	}
+      if (errno != EEXIST)
+        {
+          perror("In shm_open");
+          exit(1);
+        }
 
 
       ssmpfd = shm_open(keyF, O_CREAT | O_RDWR, S_IRWXU | S_IRWXG);
-      if (ssmpfd < 0) 
-	{
-	  perror("In shm_open");
-	  exit(1);
-	}
+      if (ssmpfd < 0)
+        {
+          perror("In shm_open");
+          exit(1);
+        }
     }
-  else {
-    //    P("%s newly openned", keyF);
-    if (ftruncate(ssmpfd, size) < 0) {
-      perror("ftruncate failed\n");
-      exit(1);
-    }
+
+  if (ftruncate(ssmpfd, size) < 0) {
+    perror("ftruncate failed\n");
+    exit(1);
   }
 
   volatile cache_line_t* cache_line = 
@@ -2060,9 +2079,9 @@ cache_line_open()
 
   if (ID == 0)
     {
-      uint32_t cl;
+      size_t cl;
       for (cl = 0; cl < test_cache_line_num; cl++)
-	{
+        {
 	  cache_line[cl].word[0] = 0;
 	  _mm_clflush((void*) (cache_line + cl));
 	}
